@@ -1,7 +1,7 @@
 "use client";
 
-import HelixControlPlane from "../components/helix/HelixControlPlane";
+import Dashboard from "../components/dashboard/dashboard";
 
-export default function Dashboard() {
-  return <HelixControlPlane />;
+export default function DashboardPage() {
+  return <Dashboard />;
 }

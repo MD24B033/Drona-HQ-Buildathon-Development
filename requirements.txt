@@ -9,3 +9,9 @@ supabase>=2.20,<3.0
 
 # Agents and embeddings
 google-genai>=1.20
+
+# Provider HTTP calls (Resend, Twilio, Unipile, Apollo)
+httpx>=0.27
+
+# IANA timezones for send windows (Windows / slim images lack system tzdata)
+tzdata>=2024.1

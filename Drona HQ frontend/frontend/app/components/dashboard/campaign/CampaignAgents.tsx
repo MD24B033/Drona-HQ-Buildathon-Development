@@ -5,6 +5,7 @@ import { Bot, Workflow } from "lucide-react";
 
 import {
   api,
+  waitForJob,
   type CampaignAgent,
   type ICP,
   type ICPFitmentMetrics,
@@ -43,6 +44,11 @@ const STAGES = [
     id: "icp_fitment",
     label: "ICP fitment",
     description: "Score every prospect against each ICP.",
+  },
+  {
+    id: "enrichment",
+    label: "Enrichment",
+    description: "Find verified emails and phones for qualified prospects (Apollo).",
   },
   {
     id: "research",
@@ -124,14 +130,35 @@ export default function CampaignAgents({
        * The backend orders the stages, so the click order here does not
        * matter. Outreach only sends when it is explicitly selected.
        */
-      const result = await api.runPipeline(
+      /*
+       * Pipelines run for minutes, so they go to the background worker.
+       * We poll the job; closing the tab does not stop the run.
+       */
+      const { job } = await api.enqueuePipeline(
         campaignId,
         selectedStages,
         selectedStages.includes("outreach")
       );
 
-      setStageResults(result.results);
-      setSummary(`Pipeline finished: ${result.stages.join(" → ")}`);
+      setSummary("Queued — waiting for the worker...");
+
+      const finished = await waitForJob(job.id, (update) => {
+        if (update.status === "running") {
+          setSummary("Running in the background. You can leave this page.");
+        }
+      });
+
+      if (finished.status !== "completed") {
+        throw new Error(finished.error?.split("\n")[0] || `Pipeline ${finished.status}.`);
+      }
+
+      const result = (finished.result || {}) as {
+        stages?: string[];
+        results?: Record<string, Record<string, unknown>>;
+      };
+
+      setStageResults(result.results || {});
+      setSummary(`Pipeline finished: ${(result.stages || selectedStages).join(" → ")}`);
 
       onPipelineComplete();
     } catch (err) {

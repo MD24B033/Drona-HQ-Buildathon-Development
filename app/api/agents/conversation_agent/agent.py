@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from agents.personalization_agent.agent import PersonalizationAgent
-from core.channels import send_message
+from core import compliance
+from core.channels import SendBlocked, send_message
 from core.config import model_for
 from core.gemini import generate_json
 from core.runs import record_event
@@ -58,6 +59,19 @@ VALID_NEXT_ACTIONS = {
     "book_meeting",
     "stop",
 }
+
+
+def recipient_for(prospect: dict[str, Any]) -> dict[str, Any]:
+    """The contact fields every channel adapter may need."""
+
+    return {
+        "prospect_id": prospect.get("id"),
+        "full_name": prospect.get("full_name"),
+        "email": prospect.get("email"),
+        "phone": prospect.get("phone"),
+        "linkedin_url": prospect.get("linkedin_url"),
+        "linkedin_provider_id": prospect.get("linkedin_provider_id"),
+    }
 
 
 class ConversationAgent:
@@ -128,17 +142,53 @@ class ConversationAgent:
             resolved_channel,
         )
 
-        receipt = await asyncio.to_thread(
-            send_message,
-            resolved_channel,
-            {
+        campaign = await asyncio.to_thread(self._get_campaign, campaign_id)
+
+        try:
+            receipt = await asyncio.to_thread(
+                lambda: send_message(
+                    resolved_channel,
+                    recipient_for(prospect),
+                    personalization.get("subject", ""),
+                    personalization["message"],
+                    campaign=campaign,
+                    conversation_id=conversation["id"],
+                    first_touch=True,
+                )
+            )
+
+        except SendBlocked as blocked:
+            await asyncio.to_thread(
+                self._discard_empty_conversation,
+                conversation["id"],
+            )
+
+            await asyncio.to_thread(
+                record_event,
+                campaign_id,
+                "message_blocked",
+                "skipped",
+                {"reason": blocked.reason, "code": blocked.code},
+                prospect_id,
+                self.agent_type,
+                resolved_channel,
+            )
+
+            return {
+                "success": False,
+                "agent": self.agent_type,
                 "prospect_id": prospect_id,
-                "full_name": prospect.get("full_name"),
-                "linkedin_url": prospect.get("linkedin_url"),
-            },
-            personalization.get("subject", ""),
-            personalization["message"],
-        )
+                "campaign_id": campaign_id,
+                "skipped": True,
+                "blocked_code": blocked.code,
+                "retry_at": (
+                    blocked.retry_at.isoformat() if blocked.retry_at else None
+                ),
+                "reason": blocked.reason,
+                "personalization": personalization,
+            }
+
+        await asyncio.to_thread(self._cache_receipt, prospect, receipt)
 
         message = await asyncio.to_thread(
             self._record_message,
@@ -154,8 +204,10 @@ class ConversationAgent:
                 ),
                 "call_to_action": personalization.get("call_to_action"),
                 "simulated": receipt.get("simulated", False),
+                "linkedin_mode": receipt.get("linkedin_mode"),
                 "agent": self.agent_type,
             },
+            receipt,
         )
 
         await asyncio.to_thread(
@@ -254,47 +306,63 @@ class ConversationAgent:
             and analysis["reply"]
             and not analysis["requires_human_approval"]
         ):
-            receipt = await asyncio.to_thread(
-                send_message,
-                conversation["channel"],
-                {
-                    "prospect_id": conversation["prospect_id"],
-                    "full_name": context["prospect"].get("full_name"),
-                    "linkedin_url": context["prospect"].get(
-                        "linkedin_url"
-                    ),
-                },
-                "",
-                analysis["reply"],
-            )
+            try:
+                receipt = await asyncio.to_thread(
+                    lambda: send_message(
+                        conversation["channel"],
+                        recipient_for(context["prospect"]),
+                        self._reply_subject(context["messages"]),
+                        analysis["reply"],
+                        campaign=context["campaign"],
+                        conversation_id=conversation_id,
+                    )
+                )
 
-            reply_message = await asyncio.to_thread(
-                self._record_message,
-                conversation_id,
-                "outbound",
-                "agent",
-                analysis["reply"],
-                receipt.get("channel_message_id"),
-                {
-                    "simulated": receipt.get("simulated", False),
-                    "agent": self.agent_type,
-                    "in_response_to_intent": analysis["intent"],
-                },
-            )
+            except SendBlocked as blocked:
+                # Could not send now (window, cap, suppression): keep the
+                # draft and hand the thread to a human.
+                receipt = None
+                analysis["requires_human_approval"] = True
+                analysis["next_action"] = "escalate_to_human"
+                analysis["reasoning"] += f" [Send blocked: {blocked.reason}]"
+                analysis["blocked_draft"] = analysis["reply"]
 
+            if receipt:
+                reply_message = await asyncio.to_thread(
+                    self._record_message,
+                    conversation_id,
+                    "outbound",
+                    "agent",
+                    analysis["reply"],
+                    receipt.get("channel_message_id"),
+                    {
+                        "simulated": receipt.get("simulated", False),
+                        "agent": self.agent_type,
+                        "in_response_to_intent": analysis["intent"],
+                    },
+                    receipt,
+                )
+
+                await asyncio.to_thread(
+                    record_event,
+                    conversation["campaign_id"],
+                    "message_sent",
+                    "completed",
+                    {
+                        "conversation_id": conversation_id,
+                        "message_id": reply_message["id"],
+                        "simulated": receipt.get("simulated", False),
+                    },
+                    conversation["prospect_id"],
+                    self.agent_type,
+                    conversation["channel"],
+                )
+
+        if analysis["intent"] in {"unsubscribe", "not_interested"}:
             await asyncio.to_thread(
-                record_event,
-                conversation["campaign_id"],
-                "message_sent",
-                "completed",
-                {
-                    "conversation_id": conversation_id,
-                    "message_id": reply_message["id"],
-                    "simulated": receipt.get("simulated", False),
-                },
-                conversation["prospect_id"],
-                self.agent_type,
-                conversation["channel"],
+                self._opt_out,
+                context,
+                analysis["intent"],
             )
 
         status = analysis["status"]
@@ -450,21 +518,28 @@ class ConversationAgent:
         content: str,
         channel_message_id: str | None,
         metadata: dict[str, Any],
+        receipt: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+
+        row: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "direction": direction,
+            "sender_type": sender_type,
+            "content": content,
+            "channel_message_id": channel_message_id,
+            "metadata": metadata,
+        }
+
+        if receipt:
+            row["provider"] = receipt.get("provider")
+            row["delivery_status"] = receipt.get("delivery_status")
+        elif direction == "inbound":
+            row["delivery_status"] = "received"
 
         response = (
             supabase
             .table("conversation_messages")
-            .insert(
-                {
-                    "conversation_id": conversation_id,
-                    "direction": direction,
-                    "sender_type": sender_type,
-                    "content": content,
-                    "channel_message_id": channel_message_id,
-                    "metadata": metadata,
-                }
-            )
+            .insert(row)
             .execute()
         )
 
@@ -472,6 +547,100 @@ class ConversationAgent:
             raise RuntimeError("Failed to record conversation message")
 
         return response.data[0]
+
+    def _get_campaign(self, campaign_id: str) -> dict[str, Any]:
+
+        response = (
+            supabase
+            .table("campaigns")
+            .select("*")
+            .eq("id", campaign_id)
+            .maybe_single()
+            .execute()
+        )
+
+        if not response or not response.data:
+            raise ValueError("Campaign not found")
+
+        return response.data
+
+    def _discard_empty_conversation(self, conversation_id: str) -> None:
+
+        messages = (
+            supabase
+            .table("conversation_messages")
+            .select("id")
+            .eq("conversation_id", conversation_id)
+            .limit(1)
+            .execute()
+        )
+
+        if not messages.data:
+            (
+                supabase
+                .table("conversations")
+                .delete()
+                .eq("id", conversation_id)
+                .execute()
+            )
+
+    def _cache_receipt(
+        self,
+        prospect: dict[str, Any],
+        receipt: dict[str, Any],
+    ) -> None:
+        """Remember the LinkedIn member id so later sends skip the lookup."""
+
+        provider_id = receipt.get("linkedin_provider_id")
+
+        if provider_id and provider_id != prospect.get("linkedin_provider_id"):
+            (
+                supabase
+                .table("prospects")
+                .update({"linkedin_provider_id": provider_id})
+                .eq("id", prospect["id"])
+                .execute()
+            )
+
+    def _opt_out(self, context: dict[str, Any], intent: str) -> None:
+        """Unsubscribes are suppressed everywhere; follow-ups stop either way."""
+
+        campaign = context["campaign"]
+        prospect = context["prospect"]
+
+        if intent == "unsubscribe":
+            compliance.suppress_prospect(
+                campaign["profile_id"],
+                prospect,
+                reason="unsubscribe",
+                source=f"reply:{context['conversation']['id']}",
+            )
+
+        (
+            supabase
+            .table("followup_plans")
+            .update({
+                "status": "stopped",
+                "stop_reason": intent,
+                "next_action_at": None,
+            })
+            .eq("prospect_id", prospect["id"])
+            .eq("campaign_id", campaign["id"])
+            .execute()
+        )
+
+    @staticmethod
+    def _reply_subject(messages: list[dict[str, Any]]) -> str:
+
+        for message in messages:
+            subject = (message.get("metadata") or {}).get("subject")
+
+            if subject:
+                if subject.lower().startswith("re:"):
+                    return subject
+                return f"Re: {subject}"
+
+        return ""
 
     def _update_conversation(
         self,

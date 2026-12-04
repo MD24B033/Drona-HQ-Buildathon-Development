@@ -18,6 +18,8 @@ import CampaignAgents, {
 import CampaignProspects from "../../../components/dashboard/campaign/CampaignProspects";
 import CampaignKnowledge from "../../../components/dashboard/campaign/CampaignKnowledge";
 import CampaignConversations from "../../../components/dashboard/campaign/CampaignConversations";
+import CampaignAnalytics from "../../../components/dashboard/campaign/CampaignAnalytics";
+import CampaignDelivery from "../../../components/dashboard/campaign/CampaignDelivery";
 import CampaignActivity from "../../../components/dashboard/campaign/CampaignActivity";
 import { Button, ErrorNote, Spinner } from "../../../components/dashboard/campaign/ui";
 
@@ -255,6 +257,20 @@ export default function CampaignPage() {
             campaignId={campaignId}
             refreshToken={refreshToken}
             onChanged={refreshAll}
+          />
+        )}
+
+        {tab === "analytics" && (
+          <CampaignAnalytics
+            campaignId={campaignId}
+            refreshToken={refreshToken}
+          />
+        )}
+
+        {tab === "delivery" && (
+          <CampaignDelivery
+            campaignId={campaignId}
+            refreshToken={refreshToken}
           />
         )}
 

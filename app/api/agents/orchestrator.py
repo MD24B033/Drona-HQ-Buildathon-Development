@@ -21,6 +21,7 @@ from db.supabase_client import supabase
 STAGES = [
     "discovery",
     "icp_fitment",
+    "enrichment",
     "research",
     "strategy",
     "outreach",
@@ -105,6 +106,7 @@ class PipelineOrchestrator:
         runner = {
             "discovery": self._run_discovery,
             "icp_fitment": self._run_icp_fitment,
+            "enrichment": self._run_enrichment,
             "research": self._run_research,
             "strategy": self._run_strategy,
             "outreach": self._run_outreach,
@@ -239,6 +241,23 @@ class PipelineOrchestrator:
             ),
         )
 
+    async def _run_enrichment(self, icp_id: str | None) -> dict[str, Any]:
+        """Find emails/phones for qualified prospects (Apollo)."""
+
+        from agents.enrichment import enrich_campaign
+
+        async with track_run(
+            agent_type="enrichment",
+            campaign_id=self.campaign_id,
+            payload={"campaign_id": self.campaign_id},
+            model="apollo",
+        ) as run:
+            result = await enrich_campaign(self.campaign_id)
+
+            run["output"] = {k: v for k, v in result.items() if k != "results"}
+
+            return result
+
     async def _run_strategy(self, icp_id: str | None) -> dict[str, Any]:
 
         agent = build_agent(self.campaign_id, "strategy")
@@ -334,9 +353,17 @@ class PipelineOrchestrator:
 
                         run["output"] = result
 
+                        skipped = bool(
+                            isinstance(result, dict) and result.get("skipped")
+                        )
+
                         return {
                             "prospect_id": prospect_id,
                             "success": True,
+                            "skipped": skipped,
+                            "reason": (
+                                result.get("reason") if skipped else None
+                            ),
                         }
 
                 except Exception as exc:
@@ -356,13 +383,19 @@ class PipelineOrchestrator:
             *[run_one(prospect_id) for prospect_id in prospect_ids]
         )
 
-        succeeded = [result for result in results if result["success"]]
+        succeeded = [
+            result
+            for result in results
+            if result["success"] and not result.get("skipped")
+        ]
+        skipped = [result for result in results if result.get("skipped")]
 
         return {
             "success": True,
             "total": len(results),
             "succeeded": len(succeeded),
-            "failed": len(results) - len(succeeded),
+            "skipped": len(skipped),
+            "failed": len(results) - len(succeeded) - len(skipped),
             "results": results,
         }
 

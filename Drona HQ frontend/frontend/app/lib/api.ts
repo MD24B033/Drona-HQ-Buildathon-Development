@@ -251,6 +251,10 @@ export interface Prospect {
   functional_area: string | null;
   areas_of_expertise: string[] | null;
   context: Record<string, unknown> | null;
+  email?: string | null;
+  email_status?: string | null;
+  phone?: string | null;
+  enriched_at?: string | null;
   created_at: string;
   companies?: { id: string; name: string; industry: string | null } | null;
   icp_match?: ICPMatch | null;
@@ -376,6 +380,92 @@ export interface Personalization {
   call_to_action: string;
   evidence: unknown[];
   confidence: number;
+}
+
+export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface Job {
+  id: string;
+  kind: string;
+  status: JobStatus;
+  campaign_id: string | null;
+  payload: Record<string, unknown>;
+  result?: Record<string, unknown> | null;
+  error: string | null;
+  attempts: number;
+  max_attempts: number;
+  run_after: string;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export type ChannelMode = "live" | "simulated" | "misconfigured" | "disabled";
+
+export interface IntegrationProvider {
+  id: string;
+  name: string;
+  channels: string[];
+  configured: boolean;
+  missing: string[];
+  recommended_missing: string[];
+  webhooks: string[];
+  docs: string;
+}
+
+export interface IntegrationsStatus {
+  providers: IntegrationProvider[];
+  channels: Record<string, ChannelMode>;
+  simulation: boolean;
+  worker_enabled: boolean;
+  enforce_send_window: boolean;
+  public_api_url: string;
+}
+
+export interface SuppressionEntry {
+  id: string;
+  channel: string;
+  value: string;
+  reason: string;
+  source: string | null;
+  created_at: string;
+}
+
+export interface SendSettings {
+  timezone: string;
+  window_start_hour: number;
+  window_end_hour: number;
+  send_days: number[];
+  daily_caps: Record<string, number>;
+  from_name: string | null;
+  from_email: string | null;
+  auto_send_followups: boolean;
+}
+
+export interface SendSettingsResponse {
+  settings: SendSettings;
+  stored: Partial<SendSettings>;
+  in_window: boolean;
+  next_window_opens: string | null;
+  sent_today: Record<string, number>;
+}
+
+export interface CampaignAnalytics {
+  campaign_id: string;
+  funnel: { stage: string; count: number }[];
+  totals: Record<string, number>;
+  rates: Record<string, number>;
+  channels: {
+    channel: string;
+    sent: number;
+    conversations: number;
+    replied: number;
+    positive: number;
+    reply_rate: number;
+  }[];
+  intents: Record<string, number>;
+  daily: { date: string; sent: number; replies: number }[];
+  generated_at: string;
 }
 
 /* ============================================================
@@ -687,4 +777,98 @@ export const api = {
     request<{ runs: AgentRun[] }>(
       `/agents/runs${query({ campaign_id: campaignId })}`
     ),
+
+  /* -------- background jobs -------- */
+
+  enqueuePipeline: (
+    campaignId: string,
+    stages?: string[],
+    sendOutreach = false
+  ) =>
+    request<{ job: Job; worker_enabled: boolean }>("/jobs/pipeline", {
+      method: "POST",
+      body: JSON.stringify({
+        campaign_id: campaignId,
+        stages,
+        send_outreach: sendOutreach,
+      }),
+    }),
+
+  getJob: (jobId: string) => request<{ job: Job }>(`/jobs/${jobId}`),
+
+  listJobs: (campaignId: string) =>
+    request<{ jobs: Job[] }>(`/jobs${query({ campaign_id: campaignId })}`),
+
+  cancelJob: (jobId: string) =>
+    request<{ job: Job }>(`/jobs/${jobId}/cancel`, { method: "POST" }),
+
+  /* -------- integrations & compliance -------- */
+
+  getIntegrations: () => request<IntegrationsStatus>("/integrations"),
+
+  listSuppression: (search?: string) =>
+    request<{ entries: SuppressionEntry[] }>(
+      `/suppression${query({ search })}`
+    ),
+
+  addSuppression: (body: { channel: string; value: string; reason?: string }) =>
+    request<{ entry: SuppressionEntry }>("/suppression", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  removeSuppression: (entryId: string) =>
+    request<void>(`/suppression/${entryId}`, { method: "DELETE" }),
+
+  getSendSettings: (campaignId: string) =>
+    request<SendSettingsResponse>(`/campaigns/${campaignId}/send-settings`),
+
+  updateSendSettings: (campaignId: string, body: Partial<SendSettings>) =>
+    request<SendSettingsResponse>(`/campaigns/${campaignId}/send-settings`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  /* -------- enrichment -------- */
+
+  enrichProspect: (prospectId: string, force = false) =>
+    request<{
+      prospect_id: string;
+      matched?: boolean;
+      email?: string | null;
+      phone?: string | null;
+      skipped?: boolean;
+      reason?: string;
+    }>(`/prospects/${prospectId}/enrich${query({ force: force ? "true" : undefined })}`, {
+      method: "POST",
+    }),
+
+  enrichCampaign: (campaignId: string) =>
+    request<{ job: Job }>(`/campaigns/${campaignId}/enrich`, { method: "POST" }),
+
+  /* -------- analytics -------- */
+
+  getCampaignAnalytics: (campaignId: string, days = 30) =>
+    request<CampaignAnalytics>(
+      `/analytics/campaigns/${campaignId}${query({ days: String(days) })}`
+    ),
 };
+
+/** Poll a background job until it finishes. */
+export async function waitForJob(
+  jobId: string,
+  onUpdate?: (job: Job) => void,
+  intervalMs = 2500
+): Promise<Job> {
+  for (;;) {
+    const { job } = await api.getJob(jobId);
+
+    onUpdate?.(job);
+
+    if (job.status !== "queued" && job.status !== "running") {
+      return job;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}

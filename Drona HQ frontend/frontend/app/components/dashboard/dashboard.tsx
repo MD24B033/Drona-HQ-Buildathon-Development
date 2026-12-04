@@ -104,6 +104,13 @@ export default function DashboardPage() {
 
           <div className="flex items-center gap-5">
             <button
+              onClick={() => router.push("/dashboard/settings")}
+              className="text-sm text-gray-400 hover:text-white transition-colors"
+            >
+              Integrations
+            </button>
+
+            <button
               onClick={() =>
                 router.push("/onboarding?edit=1")
               }

@@ -9,6 +9,10 @@ In production (Railway) the same is done by railway.json, which binds
 to 0.0.0.0 on the platform-supplied $PORT.
 """
 
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -18,11 +22,42 @@ from core.config import (
     PROJECT_NAME,
     VERSION,
 )
-from routers import agents, campaigns, companies, conversations, knowledge
+from core.jobs import start_background
+from routers import (
+    agents,
+    analytics,
+    automation,
+    campaigns,
+    companies,
+    conversations,
+    knowledge,
+    webhooks,
+)
 from routers import profile as profile_router
 
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Run the job worker and follow-up scheduler alongside the API."""
+
+    stop = asyncio.Event()
+    tasks = start_background(stop)
+
+    yield
+
+    stop.set()
+
+    for task in tasks:
+        task.cancel()
+
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=PROJECT_NAME,
     description=(
         "Backend for the autonomous SDR platform: campaigns, ICPs, "
@@ -48,6 +83,9 @@ app.include_router(knowledge.router)
 app.include_router(companies.router)
 app.include_router(conversations.router)
 app.include_router(agents.router)
+app.include_router(automation.router)
+app.include_router(analytics.router)
+app.include_router(webhooks.router)
 
 
 @app.get("/", tags=["health"])

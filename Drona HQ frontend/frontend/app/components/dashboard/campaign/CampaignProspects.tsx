@@ -75,7 +75,7 @@ export default function CampaignProspects({
 
   const runAgent = async (
     prospectId: string,
-    agent: "research" | "personalization" | "outreach" | "followup"
+    agent: "research" | "personalization" | "outreach" | "followup" | "enrich"
   ) => {
     setBusy((current) => ({ ...current, [prospectId]: agent }));
     setError(null);
@@ -94,7 +94,22 @@ export default function CampaignProspects({
           [prospectId]: personalization,
         }));
       } else if (agent === "outreach") {
-        await api.sendOutreach(campaignId, prospectId);
+        const result = (await api.sendOutreach(campaignId, prospectId)) as {
+          skipped?: boolean;
+          reason?: string;
+        };
+
+        if (result?.skipped) {
+          setError(`Not sent: ${result.reason || "blocked by sending rules."}`);
+        }
+      } else if (agent === "enrich") {
+        const result = await api.enrichProspect(prospectId);
+
+        if (result.skipped) {
+          setError(result.reason || "Already enriched.");
+        } else if (!result.email) {
+          setError("Apollo found no email for this prospect.");
+        }
       } else {
         await api.runFollowup(campaignId, prospectId);
       }
@@ -252,6 +267,24 @@ export default function CampaignProspects({
                         >
                           Plan follow-up
                         </Button>
+
+                        <Button
+                          size="sm"
+                          onClick={() => runAgent(prospect.id, "enrich")}
+                          loading={runningAgent === "enrich"}
+                          title="Look up a verified email and phone in Apollo"
+                        >
+                          {prospect.email ? "Re-check contact" : "Find email"}
+                        </Button>
+
+                        {(prospect.email || prospect.phone) && (
+                          <span className="inline-flex h-9 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 font-mono text-xs text-gray-300">
+                            {[prospect.email, prospect.phone].filter(Boolean).join(" · ")}
+                            {prospect.email_status && (
+                              <span className="text-gray-500">({prospect.email_status})</span>
+                            )}
+                          </span>
+                        )}
 
                         {prospect.linkedin_url && (
                           <a

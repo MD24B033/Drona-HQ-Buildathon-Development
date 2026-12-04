@@ -40,6 +40,7 @@ class CampaignCreate(BaseModel):
     channel_configuration: dict[str, Any] = Field(default_factory=dict)
     daily_limits: int = 50
     human_approval_rules: dict[str, Any] = Field(default_factory=dict)
+    send_settings: dict[str, Any] = Field(default_factory=dict)
 
 
 class CampaignUpdate(BaseModel):
@@ -54,6 +55,7 @@ class CampaignUpdate(BaseModel):
     channel_configuration: dict[str, Any] | None = None
     daily_limits: int | None = None
     human_approval_rules: dict[str, Any] | None = None
+    send_settings: dict[str, Any] | None = None
 
 
 class CampaignWithICPCreate(CampaignCreate):

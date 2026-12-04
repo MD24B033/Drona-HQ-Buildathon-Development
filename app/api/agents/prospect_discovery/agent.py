@@ -305,6 +305,39 @@ def normalize_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def merge_candidates(
+    primary: list[dict[str, Any]],
+    secondary: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Dedupe by LinkedIn URL, then by name. Primary wins; contact data merges."""
+
+    def keys(candidate: dict[str, Any]) -> list[str]:
+        out = []
+        if candidate.get("linkedin_url"):
+            out.append("li:" + candidate["linkedin_url"].lower().rstrip("/"))
+        out.append("name:" + candidate["full_name"].lower().strip())
+        return out
+
+    merged: list[dict[str, Any]] = []
+    index: dict[str, dict[str, Any]] = {}
+
+    for candidate in [*primary, *secondary]:
+        existing = next((index[k] for k in keys(candidate) if k in index), None)
+
+        if existing:
+            for field, value in candidate.items():
+                if value and not existing.get(field):
+                    existing[field] = value
+            continue
+
+        merged.append(candidate)
+
+        for key in keys(candidate):
+            index[key] = candidate
+
+    return merged[: max(DISCOVERY_MAX_CANDIDATES, len(primary))]
+
+
 # ============================================================
 # PERSISTENCE
 # ============================================================
@@ -373,6 +406,16 @@ def save_prospect(
         "context": {"discovery": discovery_context},
     }
 
+    contact = candidate.get("contact") or {}
+
+    if contact.get("email"):
+        payload["email"] = contact["email"]
+        payload["email_status"] = contact.get("email_status")
+    if contact.get("phone"):
+        payload["phone"] = contact["phone"]
+    if contact.get("apollo_id"):
+        payload["enrichment"] = {"apollo": {"id": contact["apollo_id"]}}
+
     if existing:
         # Preserve anything already stored alongside the discovery notes.
         old_context = existing.get("context")
@@ -433,11 +476,29 @@ async def run_prospect_discovery(
         icp["campaign_id"],
     )
 
-    candidates = await discover_with_gemini(
-        company=company,
-        icp=icp,
-        campaign=campaign,
+    # Gemini (web search grounding) and Apollo (people database) run in
+    # parallel; either one failing still leaves the other's results.
+    from agents.enrichment import apollo_candidates
+
+    gemini_result, apollo_result = await asyncio.gather(
+        discover_with_gemini(company=company, icp=icp, campaign=campaign),
+        asyncio.to_thread(apollo_candidates, company, icp, campaign),
+        return_exceptions=True,
     )
+
+    if isinstance(apollo_result, Exception):
+        logger.warning("Apollo discovery failed: %s", apollo_result)
+        apollo_result = []
+
+    if isinstance(gemini_result, Exception):
+        if not apollo_result:
+            # Nothing to fall back on: surface the real error (quota, etc).
+            raise gemini_result
+
+        logger.warning("Gemini discovery failed: %s", gemini_result)
+        gemini_result = []
+
+    candidates = merge_candidates(apollo_result, gemini_result)
 
     saved_prospects: list[dict[str, Any]] = []
 

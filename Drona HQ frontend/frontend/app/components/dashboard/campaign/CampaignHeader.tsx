@@ -13,6 +13,8 @@ export type CampaignTab =
   | "agents"
   | "knowledge"
   | "conversations"
+  | "analytics"
+  | "delivery"
   | "activity";
 
 export const CAMPAIGN_TABS: { id: CampaignTab; label: string }[] = [
@@ -23,6 +25,8 @@ export const CAMPAIGN_TABS: { id: CampaignTab; label: string }[] = [
   { id: "agents", label: "Agents" },
   { id: "knowledge", label: "Knowledge" },
   { id: "conversations", label: "Conversations" },
+  { id: "analytics", label: "Analytics" },
+  { id: "delivery", label: "Delivery" },
   { id: "activity", label: "Activity" },
 ];
 

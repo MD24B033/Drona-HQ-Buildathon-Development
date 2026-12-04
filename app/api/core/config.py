@@ -31,7 +31,7 @@ def _float(name: str, default: float) -> float:
 
 PROJECT_NAME = "Drona HQ Sales Automation API"
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 
 # Exact origins allowed by CORS. In production set FRONTEND_URL to the
 # Vercel production domain, e.g. https://drona-hq.vercel.app
@@ -153,3 +153,108 @@ STRATEGY_MIN_CONFIDENCE = _int("STRATEGY_MIN_CONFIDENCE", 50)
 # ============================================================
 
 DISCOVERY_MAX_CANDIDATES = _int("DISCOVERY_MAX_CANDIDATES", 20)
+
+
+# ============================================================
+# PUBLIC URLS
+# ============================================================
+
+# The API's own public base URL, e.g. https://drona-api.up.railway.app
+# Used to build unsubscribe links and to verify Twilio signatures.
+PUBLIC_API_URL = os.getenv("PUBLIC_API_URL", "http://localhost:8000").strip().rstrip("/")
+
+# Secret used to sign unsubscribe tokens. Falls back to the service key
+# so links work out of the box, but set a dedicated value in production.
+APP_SECRET = (
+    os.getenv("APP_SECRET")
+    or os.getenv("SUPABASE_KEY")
+    or "dev-secret-change-me"
+)
+
+
+# ============================================================
+# EMAIL - RESEND
+# ============================================================
+
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+
+# Default sender; a campaign can override it in send_settings.
+EMAIL_FROM = os.getenv("EMAIL_FROM", "").strip()          # "Asha <asha@mail.acme.com>"
+
+# Domain configured for Resend inbound. Replies go to
+# reply+<conversation_id>@<EMAIL_REPLY_DOMAIN> so they thread reliably.
+EMAIL_REPLY_DOMAIN = os.getenv("EMAIL_REPLY_DOMAIN", "").strip()
+
+RESEND_WEBHOOK_SECRET = os.getenv("RESEND_WEBHOOK_SECRET", "").strip()  # whsec_...
+
+# Physical mailing address - required in commercial email (CAN-SPAM).
+COMPANY_POSTAL_ADDRESS = os.getenv("COMPANY_POSTAL_ADDRESS", "").strip()
+
+
+# ============================================================
+# SMS + VOICE - TWILIO
+# ============================================================
+
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "").strip()          # +15551234567
+TWILIO_MESSAGING_SERVICE_SID = os.getenv("TWILIO_MESSAGING_SERVICE_SID", "").strip()
+TWILIO_VOICE_NAME = os.getenv("TWILIO_VOICE_NAME", "Polly.Joanna").strip()
+
+
+# ============================================================
+# LINKEDIN - UNIPILE
+# ============================================================
+
+UNIPILE_DSN = os.getenv("UNIPILE_DSN", "").strip().rstrip("/")           # https://api8.unipile.com:13851
+UNIPILE_API_KEY = os.getenv("UNIPILE_API_KEY", "").strip()
+UNIPILE_ACCOUNT_ID = os.getenv("UNIPILE_ACCOUNT_ID", "").strip()         # the connected LinkedIn account
+UNIPILE_WEBHOOK_SECRET = os.getenv("UNIPILE_WEBHOOK_SECRET", "").strip()
+
+
+# ============================================================
+# ENRICHMENT - APOLLO
+# ============================================================
+
+APOLLO_API_KEY = os.getenv("APOLLO_API_KEY", "").strip()
+
+# Ask Apollo for phone numbers too. Costs more credits and is delivered
+# asynchronously by Apollo, so it is off by default.
+APOLLO_REVEAL_PHONE = os.getenv("APOLLO_REVEAL_PHONE", "false").lower() == "true"
+
+APOLLO_SEARCH_LIMIT = _int("APOLLO_SEARCH_LIMIT", 10)
+
+
+# ============================================================
+# SENDING DEFAULTS (a campaign's send_settings override these)
+# ============================================================
+
+DEFAULT_SEND_TIMEZONE = os.getenv("DEFAULT_SEND_TIMEZONE", "UTC").strip()
+DEFAULT_WINDOW_START_HOUR = _int("DEFAULT_WINDOW_START_HOUR", 8)
+DEFAULT_WINDOW_END_HOUR = _int("DEFAULT_WINDOW_END_HOUR", 18)
+DEFAULT_SEND_DAYS = [
+    int(day)
+    for day in os.getenv("DEFAULT_SEND_DAYS", "1,2,3,4,5").split(",")
+    if day.strip().isdigit()
+]
+DEFAULT_DAILY_CAPS = {
+    "email": _int("DAILY_CAP_EMAIL", 50),
+    "sms": _int("DAILY_CAP_SMS", 25),
+    "linkedin": _int("DAILY_CAP_LINKEDIN", 20),
+    "voice": _int("DAILY_CAP_VOICE", 10),
+}
+
+# Set false to let sends go out at any hour (e.g. while testing).
+ENFORCE_SEND_WINDOW = os.getenv("ENFORCE_SEND_WINDOW", "true").lower() != "false"
+
+
+# ============================================================
+# BACKGROUND WORKER
+# ============================================================
+
+# Run the job worker and follow-up scheduler inside the API process.
+# Set false on extra replicas if you run a dedicated worker.
+WORKER_ENABLED = os.getenv("WORKER_ENABLED", "true").lower() != "false"
+WORKER_POLL_SECONDS = _float("WORKER_POLL_SECONDS", 3.0)
+WORKER_CONCURRENCY = _int("WORKER_CONCURRENCY", 2)
+SCHEDULER_INTERVAL_SECONDS = _int("SCHEDULER_INTERVAL_SECONDS", 60)
